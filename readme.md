@@ -92,6 +92,7 @@ if let Value::Promise(promise_rc) = &result {
 
 + git submodule `git submodule update --init --recursive`
 + test262 `RUST_MIN_STACK=8388608 cargo test --package jsi --test test262_test -- test_all_262 --exact --nocapture`
++ performance `RUST_MIN_STACK=8388608 cargo test --package jsi --test performance_test -- run_fibonacci_performance --exact --nocapture`
 + no test262 `RUST_MIN_STACK=8388608 cargo test --package jsi -- --skip test_all_262 --exact --nocapture`
 + test 262 by version `RUST_MIN_STACK=8388608 cargo test --test test262_by_version`
 ### Refs
