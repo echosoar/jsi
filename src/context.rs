@@ -158,22 +158,26 @@ impl Context {
     // 运行一段 JS 代码
     pub fn run(&mut self, code: String) -> JSIResult<Value> {
       let program = self.parse(code)?;
-      // print!("program: {:?}", program);
+      self.run_program(&program)
+    }
+
+    pub fn run_program(&mut self, program: &Program) -> JSIResult<Value> {
       self.call(program)
     }
 
     pub fn run_with_bytecode(&mut self, code: String) -> JSIResult<Value> {
-       let program = self.parse(code)?;
-        let bytecode = program.bytecode;
+      let program = self.parse(code)?;
+      self.run_program_with_bytecode(&program)
+    }
 
-        self.run_with_bytecode_list(0, &bytecode)?;
+    pub fn run_program_with_bytecode(&mut self, program: &Program) -> JSIResult<Value> {
+      self.run_with_bytecode_list(0, &program.bytecode)?;
 
-        if self.stack.is_empty() {
-          return Ok(Value::Undefined);
-        }
-        // 返回栈顶的值
-        let result = self.stack.pop().unwrap();
-        Ok(result.value)
+      if self.stack.is_empty() {
+        return Ok(Value::Undefined);
+      }
+      let result = self.stack.pop().unwrap();
+      Ok(result.value)
     }
 
     pub fn run_with_bytecode_list(&mut self, cur_index: usize, bytecode: &[ByteCode]) -> JSIResult<Value> {
@@ -608,7 +612,7 @@ impl Context {
     }
 
 
-    fn call(&mut self, program: Program) -> JSIResult<Value> {
+    fn call(&mut self, program: &Program) -> JSIResult<Value> {
       let block_result = self.call_block(&program.declarations, &program.body)?;
       Ok(block_result.1)
     }

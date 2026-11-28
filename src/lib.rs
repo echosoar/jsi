@@ -42,6 +42,14 @@ impl JSI {
     return self.context.parse(code)
   }
 
+  pub fn run_program(&mut self, program: &Program) -> JSIResult<Value> {
+    return self.context.run_program(program)
+  }
+
+  pub fn run_program_with_bytecode(&mut self, program: &Program) -> JSIResult<Value> {
+    return self.context.run_program_with_bytecode(program)
+  }
+
   pub fn dump_byte_code(&mut self, code: String) -> JSIResult<String> {
     return self.context.dump_byte_code(code)
   }
