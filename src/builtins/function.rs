@@ -30,7 +30,7 @@ use super::{object::{create_object, Property, Object}, global::{get_global_objec
 
   // define_scope
   function_mut.set_inner_property_value(String::from("define_scope"), Value::Scope(define_scope));
-  function_mut.set_inner_property_value(String::from("bytecode"), Value::ByteCode(function_declaration.bytecode.clone()));
+  function_mut.set_inner_property_value(String::from("bytecode"), Value::ByteCode(Rc::from(function_declaration.bytecode.as_slice())));
 
   // function prototype
   let prototype =  Rc::new(RefCell::new(Object::new(ClassType::Object, None)));
@@ -46,7 +46,7 @@ use super::{object::{create_object, Property, Object}, global::{get_global_objec
 }
 
 
-pub fn create_function_with_bytecode(ctx: &mut Context, name: String, parameters: Vec<Parameter>, bytecode: Vec<ByteCode>, define_scope: Rc<RefCell<Scope>>) -> Value {
+pub fn create_function_with_bytecode(ctx: &mut Context, name: String, parameters: Vec<Parameter>, bytecode: Rc<[ByteCode]>, define_scope: Rc<RefCell<Scope>>) -> Value {
   let function_declaration = FunctionDeclaration {
     is_anonymous: false,
     is_arrow: false,
@@ -59,9 +59,13 @@ pub fn create_function_with_bytecode(ctx: &mut Context, name: String, parameters
       statements: vec![],
     },
     declarations: vec![],
-    bytecode
+    bytecode: vec![],
   };
-  create_function(ctx, &function_declaration, define_scope)
+  let function = create_function(ctx, &function_declaration, define_scope);
+  if let Value::Function(object) = &function {
+    object.borrow_mut().set_inner_property_value(String::from("bytecode"), Value::ByteCode(bytecode));
+  }
+  function
 }
 
 // 构建内置方法

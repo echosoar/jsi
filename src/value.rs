@@ -90,7 +90,7 @@ pub enum Value {
   // 中断
   Interrupt(Token,Expression),
   // bytecode
-  ByteCode(Vec<ByteCode>),
+  ByteCode(Rc<[ByteCode]>),
 }
 
 #[derive(PartialEq, Debug)]
@@ -163,7 +163,7 @@ impl Clone for Value {
         return Value::Interrupt(token.clone(), expr.clone());
       },
       Value::ByteCode(bytecode) => {
-        return Value::ByteCode(bytecode.clone());
+        return Value::ByteCode(Rc::clone(bytecode));
       },
     }
   }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 // AST
 // mod super::token::TokenKeywords;
-use std::{io};
+use std::{io, rc::Rc};
 
 use crate::ast_token::{get_token_keyword, Token, get_token_literal};
 use crate::ast_node::{ Expression, NumberLiteral, StringLiteral, Statement, IdentifierLiteral, ExpressionStatement, PropertyAccessExpression, BinaryExpression, ConditionalExpression, CallExpression, Keywords, Parameter, BlockStatement, ReturnStatement, Declaration, PropertyAssignment, ObjectLiteral, ElementAccessExpression, FunctionDeclaration, PostfixUnaryExpression, PrefixUnaryExpression, AssignExpression, GroupExpression, VariableDeclaration, VariableDeclarationStatement, VariableFlag, ClassDeclaration, ClassMethodDeclaration, ArrayLiteral, ComputedPropertyName, IfStatement, ForStatement, ForInStatement, ForOfStatement, BreakStatement, ContinueStatement, LabeledStatement, SwitchStatement, CaseClause, NewExpression, TryCatchStatement, CatchClause, ThrowStatement, TemplateLiteralExpression, SequenceExpression, WithStatement};
@@ -82,11 +82,90 @@ impl AST{
     let body = self.parse_statements()?;
     let declarations = self.scope.declarations.clone();
     self.close_scope();
+    let bytecode = Self::compile_code_unit(std::mem::take(&mut self.bytecode))?;
     Ok(Program {
       body,
       declarations,
-      bytecode: self.bytecode.clone(),
+      bytecode,
     })
+  }
+
+  fn compile_code_unit(bytecode: Vec<ByteCode>) -> JSIResult<Vec<ByteCode>> {
+    let mut compiled = Vec::with_capacity(bytecode.len());
+    let mut index = 0;
+    while index < bytecode.len() {
+      if bytecode[index].op != EByteCodeop::OpFuncStart {
+        if bytecode[index].op == EByteCodeop::OpFuncEnd {
+          return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("function end without start"), 0, 0));
+        }
+        compiled.push(bytecode[index].clone());
+        index += 1;
+        continue;
+      }
+
+      let mut depth = 1usize;
+      let mut end_index = index + 1;
+      while end_index < bytecode.len() && depth > 0 {
+        match bytecode[end_index].op {
+          EByteCodeop::OpFuncStart => depth += 1,
+          EByteCodeop::OpFuncEnd => depth -= 1,
+          _ => {},
+        }
+        end_index += 1;
+      }
+      if depth != 0 {
+        return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("function start without end"), 0, 0));
+      }
+
+      let function_name = bytecode[index].args.get(0)
+        .and_then(|arg| arg.as_string())
+        .unwrap_or("")
+        .to_string();
+      let function_code = Self::compile_code_unit(bytecode[index + 1..end_index - 1].to_vec())?;
+      let mut function_start = bytecode[index].clone();
+      function_start.args = vec![function_name.into(), Rc::<[ByteCode]>::from(function_code).into()];
+      compiled.push(function_start);
+      index = end_index;
+    }
+
+    Self::backpatch_jumps(compiled)
+  }
+
+  fn backpatch_jumps(mut bytecode: Vec<ByteCode>) -> JSIResult<Vec<ByteCode>> {
+    let mut labels = HashMap::new();
+    for (index, instruction) in bytecode.iter().enumerate() {
+      if instruction.op == EByteCodeop::OpLabel {
+        let label = instruction.args.get(0)
+          .and_then(|arg| arg.as_unsigned())
+          .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("label arg is invalid"), 0, 0))?;
+        labels.insert(label, index);
+      }
+    }
+
+    let mut compact_indexes = Vec::with_capacity(bytecode.len());
+    let mut retained_count = 0usize;
+    for instruction in &bytecode {
+      compact_indexes.push(retained_count);
+      if instruction.op != EByteCodeop::OpLabel {
+        retained_count += 1;
+      }
+    }
+
+    for instruction in &mut bytecode {
+      if instruction.op != EByteCodeop::OpIfFalse && instruction.op != EByteCodeop::OpGoto {
+        continue;
+      }
+      let label = instruction.args.get(0)
+        .and_then(|arg| arg.as_unsigned())
+        .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("jump label is invalid"), 0, 0))?;
+      let target_index = labels.get(&label)
+        .copied()
+        .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("label not found"), 0, 0))?;
+      instruction.args = vec![compact_indexes[target_index].into()];
+    }
+
+    bytecode.retain(|instruction| instruction.op != EByteCodeop::OpLabel);
+    Ok(bytecode)
   }
 
   // 创建新的上下文环境，用于存储当前上下文环境中声明的方法和变量
@@ -282,7 +361,7 @@ impl AST{
     };
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpIfFalse,
-      args: vec![else_label_index.to_string()],
+      args: vec![else_label_index.into()],
       line: 0,
     });
     self.check_token_and_next(Token::RightParenthesis)?;
@@ -302,7 +381,7 @@ impl AST{
 
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpLabel,
-      args: vec![else_label_index.to_string()], 
+      args: vec![else_label_index.into()],
       line: 0
     });
 
@@ -314,13 +393,13 @@ impl AST{
       self.global_bc_index = end_label_index.clone();
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpLabel,
-        args: vec![end_label_index.to_string()], 
+        args: vec![end_label_index.into()],
         line: 0
       });
     }
 
     let end_label_index = self.global_bc_index;
-    self.bytecode[else_goto_index].args = vec![end_label_index.to_string()];
+    self.bytecode[else_goto_index].args = vec![end_label_index.into()];
     return Ok(Statement::If(statement))
   }
 
@@ -650,7 +729,7 @@ impl AST{
     self.global_bc_index = function_index;
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpFuncStart,
-      args: vec![name.clone(), function_index.to_string()],
+      args: vec![name.clone().into(), function_index.into()],
       line: 0,
     });
     // 解析参数
@@ -662,18 +741,19 @@ impl AST{
       if self.token == Token::Identifier {
         let literal = self.literal.clone();
         self.check_function_parameters_duplicate(&mut parameters_names, &literal)?;
+        let argument_index = parameters.len();
         parameters.push(Parameter{
           name: IdentifierLiteral { literal: literal.clone() },
           initializer: Box::new(Expression::Keyword(Keywords::Undefined)),
         });
         self.bytecode.push(ByteCode {
           op: EByteCodeop::OpGetArg,
-          args: vec![],
+          args: vec![argument_index.into()],
           line: 0,
         });
         self.bytecode.push(ByteCode {
           op: EByteCodeop::OpScopePutVarInit,
-          args: vec![literal.clone()],
+          args: vec![literal.clone().into()],
           line: 0,
         });
         self.next()
@@ -721,7 +801,7 @@ impl AST{
     }
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpFuncEnd,
-      args: vec![function_index.to_string()],
+      args: vec![function_index.into()],
       line: 0,
     });
 
@@ -773,20 +853,20 @@ impl AST{
     self.global_bc_index = function_index;
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpFuncStart,
-      args: vec![String::new(), function_index.to_string()],
+      args: vec![String::new().into(), function_index.into()],
       line: 0,
     });
 
     // 为参数生成 bytecode
-    for param in parameters.iter() {
+    for (argument_index, param) in parameters.iter().enumerate() {
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpGetArg,
-        args: vec![],
+        args: vec![argument_index.into()],
         line: 0,
       });
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpScopePutVarInit,
-        args: vec![param.name.literal.clone()],
+        args: vec![param.name.literal.clone().into()],
         line: 0,
       });
     }
@@ -807,7 +887,7 @@ impl AST{
       // 生成 OpFuncEnd (使用函数索引)
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpFuncEnd,
-        args: vec![function_index.to_string()],
+        args: vec![function_index.into()],
         line: 0,
       });
       let func = FunctionDeclaration {
@@ -832,7 +912,7 @@ impl AST{
       // 生成 OpFuncEnd (使用函数索引)
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpFuncEnd,
-        args: vec![function_index.to_string()],
+        args: vec![function_index.into()],
         line: 0,
       });
       let func = FunctionDeclaration {
@@ -1021,7 +1101,7 @@ impl AST{
     });
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpScopePutVarInit,
-      args: vec![node.name.clone()],
+      args: vec![node.name.clone().into()],
       line: 0,
     });
 
@@ -1030,7 +1110,7 @@ impl AST{
       node.initializer = Box::new(self.parse_expression()?);
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpScopePutVar,
-        args: vec![node.name.clone()],
+        args: vec![node.name.clone().into()],
         line: 0,
       });
     }
@@ -1886,7 +1966,7 @@ impl AST{
         let operand = self.parse_prefix_unary_expression()?;
         self.bytecode.push(ByteCode {
           op: EByteCodeop::OpPrefixUnary,
-          args: vec![operator.to_string()],
+          args: vec![operator.to_string().into()],
           line: 0,
         });
         Ok(Expression::PrefixUnary(PrefixUnaryExpression {
@@ -1901,7 +1981,7 @@ impl AST{
         let operand = self.parse_prefix_unary_expression()?;
         self.bytecode.push(ByteCode {
           op: EByteCodeop::OpPrefixUnary,
-          args: vec![operator.to_string()],
+          args: vec![operator.to_string().into()],
           line: 0,
         });
         Ok(Expression::PrefixUnary(PrefixUnaryExpression {
@@ -1915,7 +1995,7 @@ impl AST{
         let operand = self.parse_postfix_unary_expression()?;
         self.bytecode.push(ByteCode {
           op: EByteCodeop::OpPrefixUnary,
-          args: vec![operator.to_string()],
+          args: vec![operator.to_string().into()],
           line: 0,
         });
         // TODO: check operand is Identifier/Property access
@@ -1942,7 +2022,7 @@ impl AST{
       });
       self.bytecode.push(ByteCode {
         op: EByteCodeop::OpPostfixUnary,
-        args: vec![self.token.to_string()],
+        args: vec![self.token.to_string().into()],
         line: 0,
       });
       self.next();
@@ -2009,7 +2089,7 @@ impl AST{
     self.next();
     self.bytecode.push(ByteCode{
       op: EByteCodeop::OpGetProperty,
-      args: vec![literal.clone()],
+      args: vec![literal.clone().into()],
       line: 0,
     });
     return Ok(Expression::PropertyAccess(PropertyAccessExpression{
@@ -2040,7 +2120,7 @@ impl AST{
     self.check_token_and_next(Token::RightParenthesis)?;
     self.bytecode.push(ByteCode{
       op: EByteCodeop::OpCall,
-      args: vec![arguments.len().to_string()],
+      args: vec![arguments.len().into()],
       line: 0,
     });
     return Ok(Expression::Call(CallExpression {
@@ -2092,7 +2172,7 @@ impl AST{
         self.next();
         self.bytecode.push(ByteCode{
           op: EByteCodeop::OpScopeGetVar,
-          args: vec![literal.clone()],
+          args: vec![literal.clone().into()],
           line: 0,
         });
         Ok(Expression::Identifier(IdentifierLiteral{
@@ -2104,7 +2184,7 @@ impl AST{
         self.next();
         self.bytecode.push(ByteCode{
           op: EByteCodeop::OpNumber,
-          args: vec![literal.clone()],
+          args: vec![value.into()],
           line: 0,
         });
         Ok(Expression::Number(NumberLiteral {
@@ -2125,7 +2205,7 @@ impl AST{
         self.next();
         self.bytecode.push(ByteCode{
           op: EByteCodeop::OpString,
-          args: vec![slice.clone()],
+          args: vec![slice.clone().into()],
           line: 0,
         });
         Ok(Expression::String(StringLiteral{
@@ -2233,7 +2313,7 @@ impl AST{
     self.check_token_and_next(Token::RightBracket)?;
     self.bytecode.push(ByteCode {
       op: EByteCodeop::OpArray,
-      args: vec![elements.len().to_string()],
+      args: vec![elements.len().into()],
       line: 0,
     });
 
@@ -2289,7 +2369,7 @@ impl AST{
       if !key_string.is_empty() {
         self.bytecode.push(ByteCode{
           op: EByteCodeop::OpString,
-          args: vec![key_string.clone()],
+          args: vec![key_string.clone().into()],
           line: 0,
         });
         property_count += 1;
@@ -2316,7 +2396,7 @@ impl AST{
     // Emit OpObject bytecode to create the object
     self.bytecode.push(ByteCode{
       op: EByteCodeop::OpObject,
-      args: vec![property_count.to_string()],
+      args: vec![property_count.into()],
       line: 0,
     });
 

@@ -14,6 +14,28 @@ fn run_function_base() {
 
 
 #[test]
+fn run_function_missing_argument_is_undefined() {
+  let mut jsi = JSI::new();
+  let value = jsi.run_with_bytecode(String::from("\
+  function missing(a, b) {\n\
+    return typeof b;\n\
+  }\n\
+  missing(1)")).unwrap();
+  assert_eq!(value, Value::String(String::from("undefined")));
+}
+
+#[test]
+fn run_function_jump_targets_are_local_to_code_unit() {
+  let mut jsi = JSI::new();
+  let value = jsi.run_with_bytecode(String::from("\
+  function select(value) {\n\
+    if (value) { return 1; } else { return 2; }\n\
+  }\n\
+  select(false)")).unwrap();
+  assert_eq!(value, Value::Number(2.0));
+}
+
+#[test]
 fn run_function_scope1() {
   let mut jsi_vm = JSI::new();
   let value = jsi_vm.run(String::from("\n

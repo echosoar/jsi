@@ -1,6 +1,7 @@
 // 定义 bytecode operator 列表
 
 use core::fmt;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EByteCodeop {
@@ -112,13 +113,92 @@ impl fmt::Display for EByteCodeop {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ByteCodeOperand {
+    String(String),
+    Number(f64),
+    Unsigned(usize),
+    Code(Rc<[ByteCode]>),
+}
+
+impl ByteCodeOperand {
+    pub fn as_string(&self) -> Option<&str> {
+        match self {
+            ByteCodeOperand::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            ByteCodeOperand::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_unsigned(&self) -> Option<usize> {
+        match self {
+            ByteCodeOperand::Unsigned(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(&self) -> Option<&Rc<[ByteCode]>> {
+        match self {
+            ByteCodeOperand::Code(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+impl From<String> for ByteCodeOperand {
+    fn from(value: String) -> Self {
+        ByteCodeOperand::String(value)
+    }
+}
+
+impl From<&str> for ByteCodeOperand {
+    fn from(value: &str) -> Self {
+        ByteCodeOperand::String(value.to_string())
+    }
+}
+
+impl From<f64> for ByteCodeOperand {
+    fn from(value: f64) -> Self {
+        ByteCodeOperand::Number(value)
+    }
+}
+
+impl From<usize> for ByteCodeOperand {
+    fn from(value: usize) -> Self {
+        ByteCodeOperand::Unsigned(value)
+    }
+}
+
+impl From<Rc<[ByteCode]>> for ByteCodeOperand {
+    fn from(value: Rc<[ByteCode]>) -> Self {
+        ByteCodeOperand::Code(value)
+    }
+}
+
+impl fmt::Display for ByteCodeOperand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ByteCodeOperand::String(value) => write!(f, "{}", value),
+            ByteCodeOperand::Number(value) => write!(f, "{}", value),
+            ByteCodeOperand::Unsigned(value) => write!(f, "{}", value),
+            ByteCodeOperand::Code(value) => write!(f, "<code:{}>", value.len()),
+        }
+    }
+}
+
 // ByteCode 结构体定义
 #[derive(Debug, Clone)]
 pub struct ByteCode {
     // 指令
     pub op: EByteCodeop,
     // 操作数
-    pub args: Vec<String>,
+    pub args: Vec<ByteCodeOperand>,
     // 行号
     pub line: usize,
 }

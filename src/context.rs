@@ -1,6 +1,6 @@
-use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}};
+use std::{cell::RefCell, rc::{Rc, Weak}};
 
-use crate::{ast::Program, ast_node::{ArrayLiteral, AssignExpression, BinaryExpression, CallContext, CallExpression, ClassType, Declaration, Expression, ForStatement, ForInStatement, ForOfStatement, IdentifierLiteral, Keywords, NewExpression, ObjectLiteral, PostfixUnaryExpression, PrefixUnaryExpression, Statement, SwitchStatement, VariableFlag}, ast_token::Token, builtins::{array::create_array, console::create_console, function::{builtin_function, create_function, create_function_with_bytecode, get_builtin_function_name, get_function_this}, global::{bind_global, get_global_object, new_global_this, IS_GLOABL_OBJECT}, object::{create_object, Object, Property}, promise::create_promise_helper}, bytecode::{self, ByteCode, EByteCodeop}, constants::{GLOBAL_OBJECT_NAME_LIST, PROTO_PROPERTY_NAME}, error::{JSIError, JSIErrorType, JSIResult}, scope::{get_value_and_scope, get_value_info_and_scope, Scope}, value::{CallStatementOptions, Value, ValueInfo}};
+use crate::{ast::Program, ast_node::{ArrayLiteral, AssignExpression, BinaryExpression, CallContext, CallExpression, ClassType, Declaration, Expression, ForStatement, ForInStatement, ForOfStatement, IdentifierLiteral, Keywords, NewExpression, ObjectLiteral, PostfixUnaryExpression, PrefixUnaryExpression, Statement, SwitchStatement, VariableFlag}, ast_token::Token, builtins::{array::create_array_from_values, console::create_console, function::{builtin_function, create_function, create_function_with_bytecode, get_builtin_function_name, get_function_this}, global::{bind_global, get_global_object, new_global_this, IS_GLOABL_OBJECT}, object::{create_object, Object, Property}, promise::create_promise_helper}, bytecode::{self, ByteCode, EByteCodeop}, constants::{GLOBAL_OBJECT_NAME_LIST, PROTO_PROPERTY_NAME}, error::{JSIError, JSIErrorType, JSIResult}, scope::{get_value_and_scope, get_value_info_and_scope, Scope}, value::{CallStatementOptions, Value, ValueInfo}};
 
 
 use super::ast::AST;
@@ -123,8 +123,6 @@ pub struct Context {
   pub cur_scope: Rc<RefCell<Scope>>,
   // 调用栈
   stack: Vec<ValueInfo>,
-  // label index map
-  label_index_map: HashMap<String, usize>,
 }
 
 impl Context {
@@ -138,7 +136,6 @@ impl Context {
         scope,
         cur_scope,
         stack: vec![],
-        label_index_map: HashMap::new(),
       };
       bind_global(&mut ctx);
       ctx.init();
@@ -179,7 +176,7 @@ impl Context {
         Ok(result.value)
     }
 
-    pub fn run_with_bytecode_list(&mut self, cur_index: usize, bytecode: &Vec<ByteCode>) -> JSIResult<Value> {
+    pub fn run_with_bytecode_list(&mut self, cur_index: usize, bytecode: &[ByteCode]) -> JSIResult<Value> {
      
       let mut bytecode_index = cur_index;
       // for bytecode_item in bytecode.iter() {
@@ -204,52 +201,34 @@ impl Context {
             self.stack.push(Value::Boolean(false).to_value_info());
           },
           EByteCodeop::OpString => {
-            if let Some(arg) = bytecode_item.args.get(0) {
-              self.stack.push(Value::String(arg.clone()).to_value_info());
+            if let Some(arg) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
+              self.stack.push(Value::String(arg.to_string()).to_value_info());
             } else {
               return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("string arg is required"), 0, 0));
             }
           },
           EByteCodeop::OpNumber => {
-            if let Some(arg) = bytecode_item.args.get(0) {
-              if let Ok(num) = arg.parse::<f64>() {
-                self.stack.push(Value::Number(num).to_value_info());
-              } else {
-                return Err(JSIError::new(JSIErrorType::SyntaxError, format!("number arg is invalid: {}", arg), 0, 0));
-              }
+            if let Some(num) = bytecode_item.args.get(0).and_then(|arg| arg.as_number()) {
+              self.stack.push(Value::Number(num).to_value_info());
             } else {
               return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("number arg is required"), 0, 0));
             }
           },
           EByteCodeop::OpArray => {
-            let length = if let Some(length) = bytecode_item.args.get(0) {
-              length.parse::<usize>().unwrap_or(0)
-            } else {
-              0
-            };
-            let array = create_array(self, 0);
-            if let Value::Array(arr_obj) = &array {
-              if length > self.stack.len() {
-                return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("array length is greater than stack length"), 0, 0));
-              }
-              let arguments = self.stack.drain(self.stack.len() - length..).map(|item| item.value).collect();
-              
-              let call_ctx = &mut CallContext {
-                ctx: self,
-                this: Value::Array(Rc::clone(arr_obj)),
-                reference: None,
-                func_name: String::from("push")
-              };
-              Object::call(call_ctx, String::from("push"), arguments)?;
+            let length = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_unsigned())
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("array length is invalid"), 0, 0))?;
+            if length > self.stack.len() {
+              return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("array length is greater than stack length"), 0, 0));
             }
+            let values = self.stack.drain(self.stack.len() - length..).map(|item| item.value).collect();
+            let array = create_array_from_values(self, values);
             self.stack.push(array.to_value_info());
           },
           EByteCodeop::OpObject => {
-            let property_count = if let Some(count) = bytecode_item.args.get(0) {
-              count.parse::<usize>().unwrap_or(0)
-            } else {
-              0
-            };
+            let property_count = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_unsigned())
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("object property count is invalid"), 0, 0))?;
             let object = create_object(self, ClassType::Object, None);
             if property_count * 2 > self.stack.len() {
               return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("object property count exceeds stack length"), 0, 0));
@@ -272,10 +251,10 @@ impl Context {
             self.stack.push(Value::Object(object).to_value_info());
           },
           EByteCodeop::OpScopePutVarInit | EByteCodeop::OpScopePutVar => {
-            if let Some(arg) = bytecode_item.args.get(0) {
+            if let Some(arg) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
               // 获取栈顶的值
               let value = self.stack.pop().unwrap();
-              let name = arg.clone();
+              let name = arg.to_string();
               // 设置到当前作用域
               // TODO: const
               (*self.cur_scope).borrow_mut().set_value(name, value.value, false);
@@ -284,7 +263,7 @@ impl Context {
             }
           },
           EByteCodeop::OpScopeGetVar => {
-            if let Some(arg) = bytecode_item.args.get(0) {
+            if let Some(arg) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
               // 获取当前作用域的值
               let name = arg.to_string();
               let (value, _, _) = get_value_info_and_scope(Rc::clone(&self.cur_scope), name.clone());
@@ -300,7 +279,7 @@ impl Context {
           EByteCodeop::OpGetProperty => {
             // 从栈中弹出一个值作为对象
             let object = self.stack.pop().unwrap();
-            if let Some(property_name) = bytecode_item.args.get(0) {
+            if let Some(property_name) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
               // 获取属性名
               let left = object.value;
               if left.is_equal_to(self, &Value::Null, true) {
@@ -312,11 +291,11 @@ impl Context {
 
               let left_clone = left.clone();
               let left_obj = left.to_object(self);
-              let value = (*left_obj).borrow().get_value(property_name.clone());
+              let value = (*left_obj).borrow().get_value(property_name.to_string());
               let property_valueinfo = ValueInfo {
                 is_const: false,
                 value,
-                name: Some(property_name.clone()),
+                name: Some(property_name.to_string()),
                 access_path: format!("{}.{}", object.access_path, property_name),
                 reference: Some(left_clone) 
               };
@@ -333,14 +312,28 @@ impl Context {
             self.stack.push(left);
           },
           EByteCodeop::OpFuncStart => {
-            // 函数定义
-            bytecode_index = self.run_function_def_bytecode(1, bytecode_index, bytecode_item, &bytecode);
+            let function_name = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_string())
+              .unwrap_or("")
+              .to_string();
+            let function_bytecode = bytecode_item.args.get(1)
+              .and_then(|arg| arg.as_code())
+              .cloned()
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("function bytecode is missing"), 0, 0))?;
+            let function = create_function_with_bytecode(self, function_name.clone(), vec![], function_bytecode, Rc::clone(&self.cur_scope));
+            if function_name.is_empty() {
+              self.stack.push(function.to_value_info());
+            } else {
+              self.cur_scope.borrow_mut().set_value(function_name, function, false);
+            }
           },
           EByteCodeop::OpCall => {
             // 函数调用
             let mut args = vec![];
             // 从栈中弹出参数
-            let arg_count = bytecode_item.args.get(0).unwrap().parse::<usize>().unwrap_or(0);
+            let arg_count = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_unsigned())
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("call argument count is invalid"), 0, 0))?;
             if arg_count > self.stack.len() {
               return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("call args not enough"), 0, 0));
             }
@@ -364,8 +357,13 @@ impl Context {
             
           },
           EByteCodeop::OpGetArg => {
-            // OpCall 的时候 arg 是按照从左到右顺序插入的
-            let arg = self.cur_scope.borrow_mut().function_call_args.remove(0);
+            let argument_index = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_unsigned())
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("argument index is invalid"), 0, 0))?;
+            let arg = self.cur_scope.borrow().function_call_args
+              .get(argument_index)
+              .cloned()
+              .unwrap_or_else(|| Value::Undefined.to_value_info());
             self.stack.push(arg);
           },
           EByteCodeop::OpReturn => {
@@ -382,73 +380,17 @@ impl Context {
             let condition = self.stack.pop().unwrap();
             let bool_value = condition.value.to_boolean(self);
             if !bool_value {
-              // 如果是 false，那么跳转到下一个 bytecode_index
-              if let Some(label) = bytecode_item.args.get(0) {
-                // Jump to label iteratively instead of recursively
-                let label_start_index: usize = match self.label_index_map.get(label) {
-                  Some(index) => *index,
-                  None => {
-                    let mut tmp_index = cur_index + 1;
-                    let mut found = false;
-                    while tmp_index < bytecode.len() {
-                      let tmp_bytecode = &bytecode[tmp_index];
-                      if tmp_bytecode.op == EByteCodeop::OpLabel && tmp_bytecode.args.get(0).map_or(false, |arg| arg == label) {
-                        found = true;
-                        break;
-                      }
-                      tmp_index += 1;
-                    }
-                    if found {
-                      self.label_index_map.insert(label.clone(), tmp_index);
-                      tmp_index
-                    } else {
-                      return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("label not found"), 0, 0));
-                    }
-                  }
-                };
-                bytecode_index = label_start_index;
-                continue;
-              } else {
-                return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("if false label arg is required"), 0, 0));
-              }
-            }
-          },
-          EByteCodeop::OpLabel => {
-            if let Some(label) = bytecode_item.args.get(0) {
-              // 将 label 和当前 bytecode_index 绑定
-              self.label_index_map.insert(label.clone(), cur_index);
-            } else {
-              return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("label arg is required"), 0, 0));
+              let target = bytecode_item.args.get(0)
+                .and_then(|arg| arg.as_unsigned())
+                .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("if false target is invalid"), 0, 0))?;
+              bytecode_index = target;
             }
           },
           EByteCodeop::OpGoto => {
-            if let Some(label) = bytecode_item.args.get(0) {
-              // Jump to label iteratively instead of recursively
-              let label_start_index: usize = match self.label_index_map.get(label) {
-                Some(index) => *index,
-                None => {
-                  let mut tmp_index = cur_index + 1;
-                  let mut found = false;
-                  while tmp_index < bytecode.len() {
-                    let tmp_bytecode = &bytecode[tmp_index];
-                    if tmp_bytecode.op == EByteCodeop::OpLabel && tmp_bytecode.args.get(0).map_or(false, |arg| arg == label) {
-                      found = true;
-                      break;
-                    }
-                    tmp_index += 1;
-                  }
-                  if found {
-                    self.label_index_map.insert(label.clone(), tmp_index);
-                    tmp_index
-                  } else {
-                    return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("label not found"), 0, 0));
-                  }
-                }
-              };
-              bytecode_index = label_start_index;
-              continue;
-            }
-            return Err(JSIError::new(JSIErrorType::SyntaxError, String::from("goto label arg is required"), 0, 0));
+            let target = bytecode_item.args.get(0)
+              .and_then(|arg| arg.as_unsigned())
+              .ok_or_else(|| JSIError::new(JSIErrorType::SyntaxError, String::from("goto target is invalid"), 0, 0))?;
+            bytecode_index = target;
           },
           EByteCodeop::OpAdd  | EByteCodeop::OpSub | EByteCodeop::OpMul | EByteCodeop::OpDiv |
           EByteCodeop::OpRemainder |
@@ -461,6 +403,10 @@ impl Context {
            => {
             let right = self.stack.pop().unwrap();
             let left = self.stack.pop().unwrap();
+            if let Some(result) = self.execute_number_binary_fast_path(&left.value, &right.value, &bytecode_item.op) {
+              self.stack.push(result.to_value_info());
+              continue;
+            }
             let operator = match bytecode_item.op {
               EByteCodeop::OpAdd => Token::Plus,
               EByteCodeop::OpSub => Token::Subtract,
@@ -489,7 +435,10 @@ impl Context {
                 return Err(JSIError::new(JSIErrorType::SyntaxError, format!("Unsupported bytecode operation: {:?}", bytecode_item.op), 0, 0));
               }
             };
-            // 执行二元运算
+            if let Some(result) = self.execute_basic_binary_values(&left.value, &right.value, &operator) {
+              self.stack.push(result?.to_value_info());
+              continue;
+            }
             let result = self.execute_binary_expression(&BinaryExpression {
               left: Box::new(Expression::Value(Box::new(left.value))),
               right: Box::new(Expression::Value(Box::new(right.value))),
@@ -498,7 +447,7 @@ impl Context {
             self.stack.push(result.to_value_info());
           },
           EByteCodeop::OpPrefixUnary => {
-            if let Some(arg) = bytecode_item.args.get(0) {
+            if let Some(arg) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
               // 执行一元运算
               let result = self.execute_prefix_unary_bytecode(arg);
               self.stack.push(result);
@@ -549,6 +498,92 @@ impl Context {
 
     }
 
+    fn execute_basic_binary_values(&mut self, left: &Value, right: &Value, operator: &Token) -> Option<JSIResult<Value>> {
+      let result = match operator {
+        Token::Equal => Ok(Value::Boolean(left.is_equal_to(self, right, false))),
+        Token::NotEqual => Ok(Value::Boolean(!left.is_equal_to(self, right, false))),
+        Token::StrictEqual => Ok(Value::Boolean(left.is_equal_to(self, right, true))),
+        Token::StrictNotEqual => Ok(Value::Boolean(!left.is_equal_to(self, right, true))),
+        Token::Plus | Token::Subtract | Token::Multiply | Token::Slash | Token::Remainder => {
+          if left.is_nan() || right.is_nan() {
+            return Some(Ok(Value::NAN));
+          }
+          if operator == &Token::Plus && (left.is_string() || right.is_string()) {
+            return Some(Ok(Value::String(left.to_string(self) + right.to_string(self).as_str())));
+          }
+          if operator == &Token::Slash && left.is_infinity() && right.is_infinity() {
+            return Some(Ok(Value::NAN));
+          }
+          Ok(self.execute_number_operator_expression(left, right, operator))
+        },
+        Token::Less | Token::Greater | Token::LessOrEqual | Token::GreaterOrEqual => {
+          self.execute_compare_operator_expression(left, right, operator)
+        },
+        Token::ShiftLeft | Token::ShiftRight | Token::UnsignedShiftRight
+        | Token::Or | Token::ExclusiveOr | Token::And => {
+          Ok(self.execute_bitwise_expression(left, right, operator))
+        },
+        Token::LogicalAnd => {
+          Ok(if !left.to_boolean(self) { left.clone() } else { right.clone() })
+        },
+        Token::LogicalOr => {
+          Ok(if left.to_boolean(self) { left.clone() } else { right.clone() })
+        },
+        Token::NullishCoalescing => {
+          Ok(if matches!(left, Value::Null | Value::Undefined) { right.clone() } else { left.clone() })
+        },
+        _ => return None,
+      };
+      Some(result)
+    }
+
+    fn execute_number_binary_fast_path(&self, left: &Value, right: &Value, operator: &EByteCodeop) -> Option<Value> {
+      let (Value::Number(left), Value::Number(right)) = (left, right) else {
+        return None;
+      };
+
+      if matches!(operator,
+        EByteCodeop::OpAdd | EByteCodeop::OpSub | EByteCodeop::OpMul |
+        EByteCodeop::OpDiv | EByteCodeop::OpRemainder) && (left.is_nan() || right.is_nan()) {
+        return Some(Value::NAN);
+      }
+
+      let result = match operator {
+        EByteCodeop::OpAdd => Value::Number(left + right),
+        EByteCodeop::OpSub => Value::Number(left - right),
+        EByteCodeop::OpMul => Value::Number(left * right),
+        EByteCodeop::OpDiv => {
+          if left.is_infinite() && right.is_infinite() {
+            Value::NAN
+          } else {
+            Value::Number(left / right)
+          }
+        },
+        EByteCodeop::OpRemainder => Value::Number(left % right),
+        EByteCodeop::OpEqual | EByteCodeop::OpStrictEqual => Value::Boolean(left == right),
+        EByteCodeop::OpNotEqual | EByteCodeop::OpStrictNotEqual => Value::Boolean(left != right),
+        EByteCodeop::OpLessThan => Value::Boolean(left < right),
+        EByteCodeop::OpLessThanOrEqual => Value::Boolean(left <= right),
+        EByteCodeop::OpGreaterThan => Value::Boolean(left > right),
+        EByteCodeop::OpGreaterThanOrEqual => Value::Boolean(left >= right),
+        EByteCodeop::OpLogicalAnd => {
+          if *left != 0.0 && !left.is_nan() { Value::Number(*right) } else { Value::Number(*left) }
+        },
+        EByteCodeop::OpLogicalOr => {
+          if *left != 0.0 && !left.is_nan() { Value::Number(*left) } else { Value::Number(*right) }
+        },
+        EByteCodeop::OpShiftLeft => Value::Number(((*left as i32) << (*right as u32 & 31)) as f64),
+        EByteCodeop::OpShiftRight => Value::Number(((*left as i32) >> (*right as u32 & 31)) as f64),
+        EByteCodeop::OpUnsignedShiftRight => Value::Number(((*left as i32 as u32) >> (*right as u32 & 31)) as f64),
+        EByteCodeop::OpBitwiseOr => Value::Number((*left as i32 | *right as i32) as f64),
+        EByteCodeop::OpBitwiseXor => Value::Number((*left as i32 ^ *right as i32) as f64),
+        EByteCodeop::OpBitwiseAnd => Value::Number((*left as i32 & *right as i32) as f64),
+        EByteCodeop::OpNullishCoalescing => Value::Number(*left),
+        _ => return None,
+      };
+      Some(result)
+    }
+
     pub fn dump_byte_code(&mut self, code: String) -> JSIResult<String> {
       let program = self.parse(code)?;
       let bytecode = program.bytecode;
@@ -570,52 +605,6 @@ impl Context {
       let mut ast = AST::new(code);
       ast.set_strict(self.strict);
       ast.parse()
-    }
-
-
-    pub fn run_function_def_bytecode(&mut self, level:usize, next_bytecode_index: usize, cur_bytecode: &ByteCode, bytecode_list: &Vec<ByteCode>) -> usize {
-      let mut function_name = String::new();
-      if let Some(name) = cur_bytecode.args.get(0) {
-        function_name = name.clone();
-      }
-      // if let Some(index) = cur_bytecode.args.get(1) {
-      //   function_index = index.clone();
-      // }
-
-      // let mut function_bytecode = vec![];
-      let mut bytecode_index = next_bytecode_index;
-
-      while bytecode_index < bytecode_list.len() {
-        let next_bytecode = &bytecode_list[bytecode_index];
-        bytecode_index += 1;
-        match next_bytecode.op {
-          EByteCodeop::OpFuncStart => {
-            // 嵌套函数，递归调用
-            let next_index = self.run_function_def_bytecode(level + 1, bytecode_index, 
-              next_bytecode, bytecode_list);
-            bytecode_index = next_index;
-          },
-          EByteCodeop::OpFuncEnd => {
-            // 结束函数
-            break;
-          },
-          _ => {}
-        }
-      }
-      if level == 1 {
-        // bytecode_index 是 OpFuncEnd
-        let function_bytecode = bytecode_list[next_bytecode_index..bytecode_index - 1].to_vec();
-        let function = create_function_with_bytecode(self, function_name.clone(), vec![], function_bytecode, Rc::clone(&self.cur_scope));
-        if function_name.is_empty() {
-          // 匿名函数：推送到栈
-          self.stack.push(function.to_value_info());
-        } else {
-          // 命名函数：存储到作用域
-          (*self.cur_scope).borrow_mut().set_value(function_name.clone(), function.clone(), false);
-        }
-      }
-      
-      return bytecode_index
     }
 
 
@@ -1018,6 +1007,10 @@ impl Context {
 
       let right = self.execute_expression(expression.right.as_ref())?;
 
+      if let Some(result) = self.execute_basic_binary_values(&left, &right, &expression.operator) {
+        return result;
+      }
+
       // 逻辑运算 右值
       if expression.operator == Token::LogicalAnd || expression.operator == Token::LogicalOr {
         return Ok(right);
@@ -1386,11 +1379,11 @@ impl Context {
       }
     }
 
-    fn execute_prefix_unary_bytecode(&mut self, operator: &String) -> ValueInfo {
+    fn execute_prefix_unary_bytecode(&mut self, operator: &str) -> ValueInfo {
       // 获取栈顶的值
       let mut value_info = self.stack.pop().unwrap();
       let value = value_info.value.clone();
-      let new_value_info =  match operator.as_str() {
+      let new_value_info =  match operator {
         // Token::Not | Token::BitwiseNot | Token::Plus | Token::Subtract
         "!" => {
           Value::Boolean(!value.to_boolean(self)).to_value_info()
@@ -1997,21 +1990,11 @@ impl Context {
     }
 
     fn new_array(&mut self, expression: &ArrayLiteral) -> JSIResult<Value> {
-      let array = create_array(self, 0);
-      if let Value::Array(arr_obj) = &array {
-        let mut arguments: Vec<Value> = vec![];
-        for element in &expression.elements {
-          arguments.push(self.execute_expression(element)?);
-        }
-        let call_ctx = &mut CallContext {
-          ctx: self,
-          this: Value::Array(Rc::clone(arr_obj)),
-          reference: None,
-          func_name: String::from("push")
-        };
-        Object::call(call_ctx, String::from("push"), arguments)?;
+      let mut values = Vec::with_capacity(expression.elements.len());
+      for element in &expression.elements {
+        values.push(self.execute_expression(element)?);
       }
-      Ok(array)
+      Ok(create_array_from_values(self, values))
     }
 
     pub fn call_function_with_bytecode(&mut self, function_define: Rc<RefCell<Object>>, call_this: Option<Value>, reference: Option<Weak<RefCell<Object>>>, args: Vec<ValueInfo>) -> JSIResult<Value> {
@@ -2073,7 +2056,7 @@ impl Context {
       let bytecode_list_value =  (*function_define).borrow_mut().get_inner_property_value(String::from("bytecode")).unwrap();
       let bytecode_list = match bytecode_list_value {
         Value::ByteCode(bytecode_list) => bytecode_list,
-        _ => vec![],
+        _ => Rc::from([]),
       };
 
       // 判断是否需要通过 bytecode 执行（有 bytecode 且不是箭头函数）
