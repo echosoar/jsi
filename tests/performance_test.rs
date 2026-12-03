@@ -10,7 +10,7 @@ const FIBONACCI_SOURCE: &str = "\
   fibonacci(25)\n\
 ";
 const EXPECTED_RESULT: Value = Value::Number(75025.0);
-const RECURSIVE_CALLS: u64 = 21_891;
+const RECURSIVE_CALLS: u64 = 242_785;
 const WARMUP_RUNS: usize = 1;
 const SAMPLE_COUNT: usize = 5;
 const RUNS_PER_SAMPLE: u64 = 1;

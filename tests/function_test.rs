@@ -36,6 +36,27 @@ fn run_function_jump_targets_are_local_to_code_unit() {
 }
 
 #[test]
+fn run_function_arguments_are_materialized_on_first_access() {
+  let source = String::from("\
+  function inspect(first, second) {\n\
+    return arguments[0];\n\
+  }\n\
+  inspect(7, 9)");
+
+  let mut ast_runtime = JSI::new();
+  assert_eq!(ast_runtime.run(source).unwrap(), Value::Number(7.0));
+
+  let length_source = String::from("\
+  function inspect(first, second) {\n\
+    let captured = arguments;\n\
+    return captured.length;\n\
+  }\n\
+  inspect(7, 9)");
+  let mut bytecode_runtime = JSI::new();
+  assert_eq!(bytecode_runtime.run_with_bytecode(length_source).unwrap(), Value::Number(2.0));
+}
+
+#[test]
 fn run_function_scope1() {
   let mut jsi_vm = JSI::new();
   let value = jsi_vm.run(String::from("\n

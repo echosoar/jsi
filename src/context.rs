@@ -180,6 +180,53 @@ impl Context {
       Ok(result.value)
     }
 
+    fn materialize_arguments(&mut self) {
+      let mut scope = Rc::clone(&self.cur_scope);
+      loop {
+        let (is_function_scope, has_arguments, parent, arguments) = {
+          let scope_ref = scope.borrow();
+          (
+            scope_ref.is_function_scope,
+            scope_ref.has_value("arguments"),
+            scope_ref.parent.clone(),
+            if scope_ref.is_function_scope {
+              Some(scope_ref.function_call_args.clone())
+            } else {
+              None
+            },
+          )
+        };
+
+        if is_function_scope {
+          if has_arguments {
+            return;
+          }
+          let arguments = arguments.unwrap_or_default();
+          let argument_object = create_object(self, ClassType::Object, None);
+          {
+            let mut object = argument_object.borrow_mut();
+            object.define_property(String::from("length"), Property {
+              enumerable: false,
+              value: Value::Number(arguments.len() as f64),
+            });
+            for (index, argument) in arguments.into_iter().enumerate() {
+              object.define_property(index.to_string(), Property {
+                enumerable: true,
+                value: argument.value,
+              });
+            }
+          }
+          scope.borrow_mut().set_value(String::from("arguments"), Value::Object(argument_object), false);
+          return;
+        }
+
+        match parent {
+          Some(parent_scope) => scope = parent_scope,
+          None => return,
+        }
+      }
+    }
+
     pub fn run_with_bytecode_list(&mut self, cur_index: usize, bytecode: &[ByteCode]) -> JSIResult<Value> {
      
       let mut bytecode_index = cur_index;
@@ -270,6 +317,9 @@ impl Context {
             if let Some(arg) = bytecode_item.args.get(0).and_then(|arg| arg.as_string()) {
               // 获取当前作用域的值
               let name = arg.to_string();
+              if name == "arguments" {
+                self.materialize_arguments();
+              }
               let (value, _, _) = get_value_info_and_scope(Rc::clone(&self.cur_scope), name.clone());
               if let Some(val) = value {
                 self.stack.push(val);
@@ -921,6 +971,9 @@ impl Context {
         },
         Expression::Identifier(identifier) => {
           let name = identifier.literal.clone();
+          if name == "arguments" {
+            self.materialize_arguments();
+          }
           let (value, scope, is_const) = get_value_and_scope(Rc::clone(&self.cur_scope), name.clone());
           if let Some(val) = value {
             Ok(ValueInfo { is_const, value: val, name: Some(name.clone()),  access_path: name.clone(),reference: Some(Value::Scope(Rc::clone(&scope))) })
@@ -2002,23 +2055,30 @@ impl Context {
     }
 
     pub fn call_function_with_bytecode(&mut self, function_define: Rc<RefCell<Object>>, call_this: Option<Value>, reference: Option<Weak<RefCell<Object>>>, args: Vec<ValueInfo>) -> JSIResult<Value> {
-      // 获取 function 定义
-      let function_define_value = (*function_define).borrow_mut().get_initializer().unwrap();
-      // 获取 function 调用的 this
-      let this_obj = match (*function_define).borrow_mut().get_inner_property_value(String::from("this")) {
-        Some(bind_this_value) => bind_this_value,
-        _ =>{
-          if let Some(call_this_value) = call_this {
-            call_this_value
-          } else {
-            Value::Undefined
-          }
-        }
+      let (bytecode_list, define_scope_value, function_define_value, this_obj, bound_args_value) = {
+        let function = function_define.borrow();
+        let bytecode_list = function.function_bytecode.clone().filter(|bytecode| !bytecode.is_empty());
+        let function_define_value = if bytecode_list.is_none() {
+          function.get_initializer()
+        } else {
+          None
+        };
+        let this_obj = function.get_inner_property_value(String::from("this")).unwrap_or_else(|| {
+          call_this.clone().unwrap_or(Value::Undefined)
+        });
+        let bound_args_value = function.get_inner_property_value(String::from("bound_args"));
+        (
+          bytecode_list,
+          function.function_define_scope.clone(),
+          function_define_value,
+          this_obj,
+          bound_args_value,
+        )
       };
 
       // 处理绑定的参数 (bind)
       let mut final_args = args;
-      if let Some(bound_args_value) = (*function_define).borrow().get_inner_property_value(String::from("bound_args")) {
+      if let Some(bound_args_value) = bound_args_value {
         if let Value::Array(arr_obj) = bound_args_value {
           let arr = arr_obj.borrow();
           if let Value::Number(len) = arr.get_property_value(String::from("length")) {
@@ -2036,7 +2096,7 @@ impl Context {
       }
 
       // 内置方法
-      if let Statement::BuiltinFunction(builtin_function) = *function_define_value.clone() {
+      if let Some(Statement::BuiltinFunction(builtin_function)) = function_define_value.as_deref() {
         let func_name = get_builtin_function_name(self, &function_define);
         let mut ctx = CallContext{
           ctx: self,
@@ -2050,51 +2110,22 @@ impl Context {
         return Ok(Value::Undefined);
       }
 
-      // 检查是否为箭头函数或无 bytecode 的函数
-      let function_declaration = match &*function_define_value {
-        Statement::Function(func) => Some(func.clone()),
+      let function_declaration = function_define_value.as_deref().and_then(|initializer| match initializer {
+        Statement::Function(func) => Some(func),
         _ => None,
-      };
-
-      // 获取 function 的 bytecode
-      let bytecode_list_value =  (*function_define).borrow_mut().get_inner_property_value(String::from("bytecode")).unwrap();
-      let bytecode_list = match bytecode_list_value {
-        Value::ByteCode(bytecode_list) => bytecode_list,
-        _ => Rc::from([]),
-      };
-
-      // 判断是否需要通过 bytecode 执行（有 bytecode 且不是箭头函数）
-      let use_bytecode_execution = bytecode_list.len() > 0 && function_declaration.as_ref().map_or(true, |f| !f.is_arrow);
-
-       // 创建新的执行作用域
-      let define_scope = (*function_define).borrow_mut().get_inner_property_value(String::from("define_scope"));
-      let mut define_scope_value = None;
-      if let Some(scope_value) = define_scope {
-        if let Value::Scope(scope) = scope_value {
-          define_scope_value = Some(scope);
-        }
-      }
+      });
+      let use_bytecode_execution = bytecode_list.is_some();
       self.switch_scope(define_scope_value);
-
-      let argument_object = create_object(self, ClassType::Object, None);
       {
-        let argument_object_rc = Rc::clone(&argument_object);
-        let mut argument_object_mut = argument_object_rc.borrow_mut();
-        argument_object_mut.define_property(String::from("length"),  Property { enumerable: false, value: Value::Number(final_args.len() as f64) });
-        let mut arguments_index = 0;
-        for value_info in final_args.iter() {
-          argument_object_mut.define_property(arguments_index.to_string(), Property { enumerable: true, value: value_info.value.clone() });
-          arguments_index += 1
-        }
+        let mut scope = self.cur_scope.borrow_mut();
+        scope.is_function_scope = true;
+        scope.this = Some(this_obj.clone());
       }
-
-      (*self.cur_scope).borrow_mut().set_value(String::from("arguments"), Value::Object(argument_object), false);
-      (*self.cur_scope).borrow_mut().this = Some(this_obj.clone());
 
       if use_bytecode_execution {
         // 使用 bytecode 执行（常规函数）
-        (*self.cur_scope).borrow_mut().function_call_args = final_args.clone();
-        let _ =  self.run_with_bytecode_list(0, &bytecode_list);
+        self.cur_scope.borrow_mut().function_call_args = final_args;
+        let _ = self.run_with_bytecode_list(0, bytecode_list.as_deref().unwrap());
       } else if let Some(ref func_decl) = function_declaration {
         // 使用 function declaration 执行（箭头函数）
         let arguments: Vec<Value> = final_args.iter().map(|info| info.value.clone()).collect();
@@ -2159,28 +2190,14 @@ impl Context {
         None
       };
       // 创建新的执行作用域
-      let define_scope = (*function_define).borrow_mut().get_inner_property_value(String::from("define_scope"));
-      let mut define_scope_value = None;
-      if let Some(scope_value) = define_scope {
-        if let Value::Scope(scope) = scope_value {
-          define_scope_value = Some(scope);
-        }
-      }
+      let define_scope_value = function_define.borrow().function_define_scope.clone();
       self.switch_scope(define_scope_value);
-
-      let argument_object = create_object(self, ClassType::Object, None);
       {
-        let argument_object_rc = Rc::clone(&argument_object);
-        let mut argument_object_mut = argument_object_rc.borrow_mut();
-        argument_object_mut.define_property(String::from("length"),  Property { enumerable: false, value: Value::Number(arguments.len() as f64) });
-        let mut arguments_index = 0;
-        for value in arguments.iter() { 
-          argument_object_mut.define_property(arguments_index.to_string(), Property { enumerable: true, value: value.clone() });
-          arguments_index += 1
-        }
+        let mut scope = self.cur_scope.borrow_mut();
+        scope.is_function_scope = true;
+        scope.function_call_args = arguments.iter().map(Value::to_value_info).collect();
+        scope.this = Some(this_obj.clone());
       }
-      (*self.cur_scope).borrow_mut().set_value(String::from("arguments"), Value::Object(argument_object), false);
-      (*self.cur_scope).borrow_mut().this = Some(this_obj.clone());
       // 绑定参数
       for parameter_index in 0..function_declaration.parameters.len() {
         if parameter_index < arguments.len() {

@@ -12,6 +12,8 @@ use crate::ast_node::{Statement, CallContext, ClassType, BuiltinFunction};
 use crate::constants::{GLOBAL_OBJECT_NAME, PROTO_PROPERTY_NAME};
 use crate::error::{JSIResult, JSIError};
 use crate::value::{Value, INSTANTIATE_OBJECT_METHOD_NAME};
+use crate::bytecode::ByteCode;
+use crate::scope::Scope;
 
 static OBJECT_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -34,6 +36,9 @@ pub struct Object {
   // 如果是实例，则存在 constructor 值，指向构造方法
   // 如： arr.constructor = Array
   pub constructor: Option<Weak<RefCell<Object>>>,
+  // JavaScript 函数的直接执行元数据，避免通过 inner_property 和 Statement 查询。
+  pub function_bytecode: Option<Rc<[ByteCode]>>,
+  pub function_define_scope: Option<Rc<RefCell<Scope>>>,
   // 对象的值
   value: Option<Box<Statement>>,
   // 对象 id
@@ -52,6 +57,8 @@ impl Object {
       property_list: vec![],
       prototype: None,
       constructor: None,
+      function_bytecode: None,
+      function_define_scope: None,
       value,
       id,
     }
@@ -68,6 +75,8 @@ impl Object {
       property_list: self.property_list.clone(),
       prototype: self.prototype.clone(),
       constructor: self.constructor.clone(),
+      function_bytecode: self.function_bytecode.clone(),
+      function_define_scope: self.function_define_scope.clone(),
       value: self.value.clone(),
       id
     }

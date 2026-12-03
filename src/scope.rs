@@ -11,6 +11,7 @@ pub struct Scope {
   pub labels: Vec<String>,
   // 当前上下文的 this
   pub this: Option<Value>,
+  pub is_function_scope: bool,
   variables: HashMap<String, VariableInfo>,
   pub function_call_args: Vec<ValueInfo>,
   // with 语句使用的对象，优先从该对象中查找变量
@@ -34,6 +35,7 @@ impl Scope {
       from: None,
       this: None,
       labels: vec![],
+      is_function_scope: false,
       variables: HashMap::new(),
       function_call_args: vec![],
       with_object: None,
@@ -42,6 +44,10 @@ impl Scope {
 
   pub fn set_value(&mut self, name: String, value: Value, is_const: bool) {
     self.variables.insert(name, VariableInfo{value, is_const, bytecode: vec![]});
+  }
+
+  pub fn has_value(&self, name: &str) -> bool {
+    self.variables.contains_key(name)
   }
 
   pub fn set_bytecode(&mut self, name: String, value: Value, is_const: bool, bytecode: Vec<ByteCode>) {

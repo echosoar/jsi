@@ -29,8 +29,8 @@ use super::{object::{create_object, Property, Object}, global::{get_global_objec
   function_mut.set_inner_property_value(PROTO_PROPERTY_NAME.to_string(), Value::RefObject(Rc::downgrade(&global_prototype)));
 
   // define_scope
-  function_mut.set_inner_property_value(String::from("define_scope"), Value::Scope(define_scope));
-  function_mut.set_inner_property_value(String::from("bytecode"), Value::ByteCode(Rc::from(function_declaration.bytecode.as_slice())));
+  function_mut.function_define_scope = Some(Rc::clone(&define_scope));
+  function_mut.function_bytecode = Some(Rc::from(function_declaration.bytecode.as_slice()));
 
   // function prototype
   let prototype =  Rc::new(RefCell::new(Object::new(ClassType::Object, None)));
@@ -63,7 +63,7 @@ pub fn create_function_with_bytecode(ctx: &mut Context, name: String, parameters
   };
   let function = create_function(ctx, &function_declaration, define_scope);
   if let Value::Function(object) = &function {
-    object.borrow_mut().set_inner_property_value(String::from("bytecode"), Value::ByteCode(bytecode));
+    object.borrow_mut().function_bytecode = Some(bytecode);
   }
   function
 }
